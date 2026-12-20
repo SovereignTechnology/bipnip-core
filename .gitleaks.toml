@@ -6,4 +6,4 @@ useDefault = true
 [[allowlists]]
 description = "reputation test vectors: issuer_key values are Nostr x-only PUBLIC keys"
 targetRules = ["generic-api-key"]
-paths = ['''(^|/)tests/vectors/reputation_v1\.json$''']
+paths = ['''^tests/vectors/reputation_v1\.json$''']
