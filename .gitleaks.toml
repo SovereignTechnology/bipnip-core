@@ -1,0 +1,15 @@
+# gitleaks config: the default rules plus named exceptions (repo-scan 2026-12, R-15).
+# Each allowlist names its rule(s) AND its file(s), so a real secret anywhere else still fails the scan.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "reputation test vectors: issuer_key values are Nostr x-only PUBLIC keys"
+targetRules = ["generic-api-key"]
+paths = ['''^tests/vectors/reputation_v1\.json$''']
+# Only these exact public-key values, in that file, for that rule (CodeRabbit, #12).
+condition = "AND"
+regexes = [
+    '''^4aaed1ec5ce1e8e04e2e97183fe1eea0569adfa3679c20d3479a7da54e348fd5$''',
+    '''^fd85e22382d4720a042cc000e0fa24ea12781c2321fe47fb53d413c57596eb21$''',
+]

@@ -16,7 +16,7 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -31,8 +31,9 @@ jobs:
           echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
 
       - name: Update Rust badge in README
+        env:
+          CHANNEL: ${{ steps.channel.outputs.channel }}
         run: |
-          CHANNEL="${{ steps.channel.outputs.channel }}"
           sed -i "s|badge/rust-[^%]*%2B-blue\\.svg|badge/rust-${CHANNEL}%2B-blue.svg|" README.md
 
       - name: Commit and push if README changed
