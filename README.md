@@ -3,6 +3,7 @@
 > compatible), plus Lightning liquidity messages and the node ↔ Nostr key binding (`src/node_binding.rs`). It is
 > not affiliated with the Mostro project. Upstream: [MostroP2P/mostro-core](https://github.com/MostroP2P/mostro-core),
 > forked at v0.17.3 and tracked release by release. License unchanged: MIT.
+> Upstream status: see [bipnip/docs/upstream-watch.md](https://github.com/SovereignTechnology/bipnip/blob/main/docs/upstream-watch.md).
 
 # Mostro Core
 
