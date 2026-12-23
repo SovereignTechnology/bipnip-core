@@ -504,7 +504,9 @@ pub const MAX_FUTURE_SKEW_SECS: u64 = 600;
 /// The node's current word on bindings, from statements that already passed
 /// [`SignedStatement::verify`]: for the given node, among statements dated no later than
 /// `now + MAX_FUTURE_SKEW_SECS`, the one with the greatest `created_at` wins, and at equal times a
-/// revocation wins over a binding. `now` is the verifier's clock in unix seconds.
+/// revocation wins over a binding. Between bindings of the same second the greater Nostr key wins,
+/// then the greater network name, so every verifier gets the same answer in whatever order its
+/// relays delivered them. `now` is the verifier's clock in unix seconds.
 pub fn latest_for_node<'a, I>(
     node: &PublicKey,
     statements: I,
@@ -521,6 +523,8 @@ where
             (
                 s.statement.created_at,
                 matches!(s.statement.action, Action::Revoke),
+                s.statement.nostr_pubkey.as_str(),
+                s.statement.network.as_str(),
             )
         })
 }

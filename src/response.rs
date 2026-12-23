@@ -82,6 +82,30 @@ fn action_accepts_missing_request_id(action: &Action) -> bool {
             | Action::CashuPmSignature
             | Action::PayerDeclared
             | Action::PaymentHistory
+            // The claim of a slashed bond: the instance asks the winner for
+            // an invoice, then reports on it.
+            // Drop-when: - (upstream's list has only `bond-slashed`)
+            | Action::AddBondInvoice
+            | Action::BondInvoiceAccepted
+            | Action::BondPayoutCompleted
+            // Leases: what the instance passes on from the other party, and
+            // its own bond messages. The buyer gets `trade-pubkey` as the
+            // answer to its take, the seller gets it unasked.
+            | Action::TradePubkey
+            | Action::TakeLease
+            | Action::LeaseInvoice
+            | Action::LeaseChannelOpened
+            | Action::LeaseActive
+            | Action::LeaseCompletionInvoice
+            | Action::LeaseBondInvoice
+            | Action::LeaseBondClaim
+            // Rings: what the instance tells its members.
+            | Action::RingRoster
+            | Action::RingOpen
+            | Action::RingEdgeOpened
+            | Action::RingEdgeVerified
+            | Action::RingClosed
+            | Action::RingBondInvoice
     )
 }
 

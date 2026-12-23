@@ -123,7 +123,9 @@ impl LeaseTerms {
 
     /// The completion share: the whole fee minus the upfront share.
     pub fn completion_sat(&self) -> Result<u64, LeaseError> {
-        Ok(self.total_fee_sat()? - self.upfront_sat()?)
+        self.total_fee_sat()?
+            .checked_sub(self.upfront_sat()?)
+            .ok_or(LeaseError::Fee("the upfront share exceeds the fee"))
     }
 }
 
