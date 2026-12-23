@@ -1,0 +1,4 @@
+# This repo has no lockfile, so cargo picks the versions. Take ones the pinned toolchain can build:
+# without this a fresh checkout fails, because faster-hex 2.1.0 needs Rust 1.95.
+[resolver]
+incompatible-rust-versions = "fallback"
