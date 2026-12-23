@@ -326,6 +326,17 @@ mod tests {
     }
 
     #[test]
+    fn an_upfront_share_above_the_fee_is_an_error_and_not_a_huge_completion_share() {
+        // `validate` refuses these terms; the fee arithmetic must hold without it.
+        let terms = LeaseTerms {
+            upfront_percent: 150,
+            ..terms()
+        };
+        assert!(terms.validate().is_err());
+        assert!(matches!(terms.completion_sat(), Err(LeaseError::Fee(_))));
+    }
+
+    #[test]
     fn proportional_fee_rounds_down() {
         let t = LeaseTerms {
             capacity_sat: 1_999_999,

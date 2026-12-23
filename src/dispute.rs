@@ -255,7 +255,7 @@ impl Dispute {
 
 #[cfg(test)]
 mod tests {
-    use super::Status;
+    use super::*;
     use std::str::FromStr;
 
     const ALL: [Status; 6] = [
@@ -295,5 +295,26 @@ mod tests {
     #[test]
     fn unknown_status_does_not_parse() {
         assert!(Status::from_str("cooperative-cancel").is_err());
+    }
+
+    #[test]
+    fn a_user_dated_after_now_has_operated_for_no_days() {
+        // The date comes from a clock that may since have been set back.
+        let user = User {
+            created_at: Timestamp::now().as_secs() as i64 + 3_600,
+            ..User::default()
+        };
+        let order = Order::default();
+        let dispute = Dispute::new(order.id, order.status.clone());
+        let info = SolverDisputeInfo::new(
+            &order,
+            &dispute,
+            String::new(),
+            Some(user.clone()),
+            Some(user),
+        );
+        let days = |user: Option<UserInfo>| user.map(|u| u.operating_days);
+        assert_eq!(days(info.initiator_info), Some(0));
+        assert_eq!(days(info.counterpart_info), Some(0));
     }
 }

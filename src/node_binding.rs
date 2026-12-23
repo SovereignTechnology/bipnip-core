@@ -853,6 +853,29 @@ mod tests {
     }
 
     #[test]
+    fn two_bindings_of_the_same_second_resolve_the_same_way_in_any_order() {
+        let node_sk = one_key();
+        let node = pubkey(&node_sk);
+        let (one, two) = (Keys::generate(), Keys::generate());
+        let first = signed(Action::Bind, &one, &node_sk, 200);
+        // Another Nostr key, and the same key on another network.
+        let other_key = signed(Action::Bind, &two, &node_sk, 200);
+        let mut other_network = first.clone();
+        other_network.statement.network = Network::Bitcoin;
+
+        for other in [&other_key, &other_network] {
+            let one_way = latest_for_node(&node, [&first, other], NOW);
+            assert!(one_way.is_some());
+            assert_eq!(one_way, latest_for_node(&node, [other, &first], NOW));
+        }
+
+        // A revocation dated that second still ends every one of them.
+        let revoke = signed(Action::Revoke, &one, &node_sk, 200);
+        let latest = latest_for_node(&node, [&other_network, &revoke, &other_key, &first], NOW);
+        assert_eq!(latest, Some(&revoke));
+    }
+
+    #[test]
     fn statements_dated_beyond_the_skew_are_ignored() {
         let nostr = Keys::generate();
         let node_sk = one_key();
