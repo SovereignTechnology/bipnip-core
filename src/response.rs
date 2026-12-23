@@ -62,7 +62,9 @@ fn action_accepts_missing_request_id(action: &Action) -> bool {
             | Action::WaitingSellerToPay
             | Action::WaitingBuyerInvoice
             | Action::BuyerInvoiceAccepted
+            | Action::BondInvoiceAccepted
             | Action::PurchaseCompleted
+            | Action::BondPayoutCompleted
             | Action::Released
             | Action::FiatSentOk
             | Action::Canceled
@@ -82,6 +84,28 @@ fn action_accepts_missing_request_id(action: &Action) -> bool {
             | Action::CashuPmSignature
             | Action::PayerDeclared
             | Action::PaymentHistory
+            // bipnip lease/ring flow, including server pushes and peer forwards
+            | Action::LeaseOffer
+            | Action::TakeLease
+            | Action::LeaseInvoice
+            | Action::LeaseChannelOpened
+            | Action::LeasePreimage
+            | Action::LeaseActive
+            | Action::LeaseCompletionInvoice
+            | Action::RingOffer
+            | Action::TakeRingSlot
+            | Action::RingRoster
+            | Action::RingCommit
+            | Action::RingOpen
+            | Action::RingEdgeOpened
+            | Action::RingEdgeVerified
+            | Action::RingClosed
+            | Action::RingBondInvoice
+            | Action::RingBondClaim
+            | Action::LeaseBondInvoice
+            | Action::LeaseBondClaim
+            | Action::ReputationExported
+            | Action::ReputationImported
     )
 }
 
@@ -172,6 +196,45 @@ mod tests {
         // `payment-history` push unsolicited, possibly while waiting on an
         // unrelated request.
         for action in [Action::PayerDeclared, Action::PaymentHistory] {
+            let msg = Message::Order(MessageKind::new(
+                Some(uuid!("308e1272-d5f4-47e6-bd97-3504baea9c23")),
+                None,
+                None,
+                action,
+                None,
+            ));
+            validate_response(&msg, Some(1)).unwrap();
+        }
+    }
+
+    #[test]
+    fn validate_response_allows_bond_lease_ring_and_reputation_pushes_without_request_id() {
+        let actions = [
+            Action::BondInvoiceAccepted,
+            Action::BondPayoutCompleted,
+            Action::LeaseOffer,
+            Action::TakeLease,
+            Action::LeaseInvoice,
+            Action::LeaseChannelOpened,
+            Action::LeasePreimage,
+            Action::LeaseActive,
+            Action::LeaseCompletionInvoice,
+            Action::RingOffer,
+            Action::TakeRingSlot,
+            Action::RingRoster,
+            Action::RingCommit,
+            Action::RingOpen,
+            Action::RingEdgeOpened,
+            Action::RingEdgeVerified,
+            Action::RingClosed,
+            Action::RingBondInvoice,
+            Action::RingBondClaim,
+            Action::LeaseBondInvoice,
+            Action::LeaseBondClaim,
+            Action::ReputationExported,
+            Action::ReputationImported,
+        ];
+        for action in actions {
             let msg = Message::Order(MessageKind::new(
                 Some(uuid!("308e1272-d5f4-47e6-bd97-3504baea9c23")),
                 None,

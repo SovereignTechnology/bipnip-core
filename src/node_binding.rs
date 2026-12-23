@@ -517,11 +517,17 @@ where
     statements
         .into_iter()
         .filter(|s| &s.statement.node_pubkey == node && s.statement.created_at <= horizon)
-        .max_by_key(|s| {
-            (
-                s.statement.created_at,
-                matches!(s.statement.action, Action::Revoke),
-            )
+        .max_by(|a, b| {
+            let key = |s: &SignedStatement| {
+                (
+                    s.statement.created_at,
+                    matches!(s.statement.action, Action::Revoke),
+                )
+            };
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| a.statement.nostr_pubkey.cmp(&b.statement.nostr_pubkey))
+                .then_with(|| a.statement.text().cmp(&b.statement.text()))
         })
 }
 
@@ -848,6 +854,34 @@ mod tests {
             &other.public_key().to_hex(),
             Network::Regtest,
             [&bind, &rebind],
+            NOW
+        ));
+    }
+
+    #[test]
+    fn equal_timestamp_binds_break_ties_deterministically_by_nostr_key() {
+        let node_sk = one_key();
+        let node = pubkey(&node_sk);
+        let first = Keys::generate();
+        let second = Keys::generate();
+        let a = signed(Action::Bind, &first, &node_sk, 100);
+        let b = signed(Action::Bind, &second, &node_sk, 100);
+        let ab = latest_for_node(&node, [&a, &b], NOW).expect("one wins");
+        let ba = latest_for_node(&node, [&b, &a], NOW).expect("one wins");
+        assert_eq!(ab, ba);
+        let expected = if a.statement.nostr_pubkey > b.statement.nostr_pubkey {
+            &a
+        } else {
+            &b
+        };
+        assert_eq!(ab, expected);
+        // A same-timestamp revocation still beats a bind regardless of key.
+        let revoke = signed(Action::Revoke, &first, &node_sk, 100);
+        assert!(!is_bound(
+            &node,
+            &expected.statement.nostr_pubkey,
+            Network::Regtest,
+            [&a, &b, &revoke],
             NOW
         ));
     }
