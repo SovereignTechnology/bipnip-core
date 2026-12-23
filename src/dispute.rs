@@ -160,6 +160,10 @@ pub struct SolverDisputeInfo {
     pub created_at: i64,
 }
 
+fn operating_days(now: u64, created_at: i64) -> u64 {
+    now.saturating_sub(created_at.max(0) as u64) / 86_400
+}
+
 impl SolverDisputeInfo {
     /// Build a [`SolverDisputeInfo`] from an order, its dispute and the
     /// optional [`User`] records of both counterparts.
@@ -181,9 +185,9 @@ impl SolverDisputeInfo {
         let mut initiator_full_privacy = true;
         let mut counterpart_full_privacy = true;
 
+        let now = Timestamp::now().as_secs();
         if let Some(initiator) = initiator {
-            let now = Timestamp::now();
-            let initiator_operating_days = (now.as_secs() - initiator.created_at as u64) / 86400;
+            let initiator_operating_days = operating_days(now, initiator.created_at);
             initiator_info = Some(UserInfo {
                 rating: initiator.total_rating,
                 reviews: initiator.total_reviews,
@@ -193,8 +197,7 @@ impl SolverDisputeInfo {
             initiator_full_privacy = false;
         }
         if let Some(counterpart) = counterpart {
-            let now = Timestamp::now();
-            let couterpart_operating_days = (now.as_secs() - counterpart.created_at as u64) / 86400;
+            let couterpart_operating_days = operating_days(now, counterpart.created_at);
             counterpart_info = Some(UserInfo {
                 rating: counterpart.total_rating,
                 reviews: counterpart.total_reviews,
@@ -295,5 +298,13 @@ mod tests {
     #[test]
     fn unknown_status_does_not_parse() {
         assert!(Status::from_str("cooperative-cancel").is_err());
+    }
+
+    #[test]
+    fn operating_days_saturates_for_future_or_negative_created_at() {
+        assert_eq!(super::operating_days(1_000_000, 1_000_000 + 86_400), 0);
+        assert_eq!(super::operating_days(1_000_000, 1_000_000), 0);
+        assert_eq!(super::operating_days(1_000_000, 1_000_000 - 86_400), 1);
+        assert_eq!(super::operating_days(86_400, -5), 1);
     }
 }

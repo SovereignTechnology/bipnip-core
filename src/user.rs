@@ -211,11 +211,16 @@ impl User {
         let rating = import.rating();
         let rounded = rating.round() as i64;
         self.native_created_at = Some(self.native_created_at());
-        self.total_rating = (self.total_rating * self.total_reviews as f64
-            + rating * reviews as f64)
-            / (self.total_reviews + reviews) as f64;
+        let total_reviews = self.total_reviews + reviews;
+        if total_reviews > 0 {
+            self.total_rating = (self.total_rating * self.total_reviews as f64
+                + rating * reviews as f64)
+                / total_reviews as f64;
+        }
         self.total_reviews += reviews;
-        self.created_at = self.created_at.min(import.since as i64);
+        self.created_at = self
+            .created_at
+            .min(i64::try_from(import.since).unwrap_or(i64::MAX));
         for extreme in [
             &mut self.min_rating,
             &mut self.max_rating,
@@ -467,6 +472,16 @@ mod tests {
             assert_eq!(user.total_reviews, 3);
             assert!((user.total_rating * 3.0 - before_revert).abs() < 1e-9);
             assert_eq!(user.native_stats(), (3, 3.0));
+        }
+
+        #[test]
+        fn zero_review_import_and_huge_since_stay_finite_and_non_negative() {
+            let mut user = User::default();
+            user.apply_reputation_import(&import(0, 500, u64::MAX));
+            assert!(user.total_rating.is_finite());
+            assert_eq!(user.total_rating, 0.0);
+            assert_eq!(user.total_reviews, 0);
+            assert_eq!(user.created_at, 0);
         }
 
         #[test]
