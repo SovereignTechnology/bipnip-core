@@ -82,6 +82,30 @@ fn action_accepts_missing_request_id(action: &Action) -> bool {
             | Action::CashuPmSignature
             | Action::PayerDeclared
             | Action::PaymentHistory
+            // The claim of a slashed bond: the instance asks the winner for
+            // an invoice, then reports on it.
+            // Drop-when: - (upstream's list has only `bond-slashed`)
+            | Action::AddBondInvoice
+            | Action::BondInvoiceAccepted
+            | Action::BondPayoutCompleted
+            // Leases: what the instance passes on from the other party, and
+            // its own bond messages. The buyer gets `trade-pubkey` as the
+            // answer to its take, the seller gets it unasked.
+            | Action::TradePubkey
+            | Action::TakeLease
+            | Action::LeaseInvoice
+            | Action::LeaseChannelOpened
+            | Action::LeaseActive
+            | Action::LeaseCompletionInvoice
+            | Action::LeaseBondInvoice
+            | Action::LeaseBondClaim
+            // Rings: what the instance tells its members.
+            | Action::RingRoster
+            | Action::RingOpen
+            | Action::RingEdgeOpened
+            | Action::RingEdgeVerified
+            | Action::RingClosed
+            | Action::RingBondInvoice
     )
 }
 
@@ -102,6 +126,17 @@ mod tests {
             Some(1),
             Action::FiatSentOk,
             Some(Payload::Peer(peer)),
+        ))
+    }
+
+    /// A message about an order that carries no request id.
+    fn push(action: Action) -> Message {
+        Message::Order(MessageKind::new(
+            Some(uuid!("308e1272-d5f4-47e6-bd97-3504baea9c23")),
+            None,
+            None,
+            action,
+            None,
         ))
     }
 
@@ -180,6 +215,53 @@ mod tests {
                 None,
             ));
             validate_response(&msg, Some(1)).unwrap();
+        }
+    }
+
+    #[test]
+    fn validate_response_allows_bond_lease_and_ring_pushes_without_request_id() {
+        // The instance sends each of these on its own, so a client that is
+        // still waiting for an answer to something else must keep it.
+        for action in [
+            Action::AddBondInvoice,
+            Action::BondInvoiceAccepted,
+            Action::BondPayoutCompleted,
+            Action::TradePubkey,
+            Action::TakeLease,
+            Action::LeaseInvoice,
+            Action::LeaseChannelOpened,
+            Action::LeaseActive,
+            Action::LeaseCompletionInvoice,
+            Action::LeaseBondInvoice,
+            Action::LeaseBondClaim,
+            Action::RingRoster,
+            Action::RingOpen,
+            Action::RingEdgeOpened,
+            Action::RingEdgeVerified,
+            Action::RingClosed,
+            Action::RingBondInvoice,
+        ] {
+            let msg = push(action.clone());
+            assert!(validate_response(&msg, Some(1)).is_ok(), "{action}");
+        }
+    }
+
+    #[test]
+    fn validate_response_still_asks_a_lease_or_ring_answer_for_its_request_id() {
+        for action in [
+            // Answers to a request, which always carry its id.
+            Action::LeaseOffer,
+            Action::RingOffer,
+            Action::TakeRingSlot,
+            Action::ReputationExported,
+            Action::ReputationImported,
+            // Only ever sent by a client, to the instance or to a peer.
+            Action::LeasePreimage,
+            Action::RingCommit,
+            Action::RingBondClaim,
+        ] {
+            let msg = push(action.clone());
+            assert!(validate_response(&msg, Some(1)).is_err(), "{action}");
         }
     }
 
