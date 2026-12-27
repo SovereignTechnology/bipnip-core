@@ -326,11 +326,13 @@ impl User {
         } else {
             self.total_rating =
                 old_rating + ((rating as f64) - old_rating) / (self.total_reviews as f64);
-            if self.max_rating < rating.into() {
-                self.max_rating = rating.into();
+            // Drop-when: upstream names the type here (wasm-bindgen 0.2.131 can compare an i64 with a type of its own too)
+            let rating = i64::from(rating);
+            if self.max_rating < rating {
+                self.max_rating = rating;
             }
-            if self.min_rating > rating.into() {
-                self.min_rating = rating.into();
+            if self.min_rating > rating {
+                self.min_rating = rating;
             }
         }
         // Store last rating
