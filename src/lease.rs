@@ -123,7 +123,11 @@ impl LeaseTerms {
 
     /// The completion share: the whole fee minus the upfront share.
     pub fn completion_sat(&self) -> Result<u64, LeaseError> {
-        Ok(self.total_fee_sat()? - self.upfront_sat()?)
+        let total = self.total_fee_sat()?;
+        let upfront = self.upfront_sat()?;
+        total
+            .checked_sub(upfront)
+            .ok_or(LeaseError::Fee("upfront exceeds total"))
     }
 }
 
@@ -323,6 +327,18 @@ mod tests {
             ..terms()
         };
         assert_eq!(all_upfront.completion_sat(), Ok(0));
+    }
+
+    #[test]
+    fn unvalidated_upfront_over_100_is_a_fee_error_not_wrap() {
+        let t = LeaseTerms {
+            upfront_percent: 150,
+            ..terms()
+        };
+        assert_eq!(
+            t.completion_sat(),
+            Err(LeaseError::Fee("upfront exceeds total"))
+        );
     }
 
     #[test]
