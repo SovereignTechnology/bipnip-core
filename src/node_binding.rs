@@ -504,7 +504,9 @@ pub const MAX_FUTURE_SKEW_SECS: u64 = 600;
 /// The node's current word on bindings, from statements that already passed
 /// [`SignedStatement::verify`]: for the given node, among statements dated no later than
 /// `now + MAX_FUTURE_SKEW_SECS`, the one with the greatest `created_at` wins, and at equal times a
-/// revocation wins over a binding. `now` is the verifier's clock in unix seconds.
+/// revocation wins over a binding. Between bindings of the same second the greater Nostr key wins,
+/// then the greater network name, so every verifier gets the same answer in whatever order its
+/// relays delivered them. `now` is the verifier's clock in unix seconds.
 pub fn latest_for_node<'a, I>(
     node: &PublicKey,
     statements: I,
@@ -521,6 +523,8 @@ where
             (
                 s.statement.created_at,
                 matches!(s.statement.action, Action::Revoke),
+                s.statement.nostr_pubkey.as_str(),
+                s.statement.network.as_str(),
             )
         })
 }
@@ -850,6 +854,29 @@ mod tests {
             [&bind, &rebind],
             NOW
         ));
+    }
+
+    #[test]
+    fn two_bindings_of_the_same_second_resolve_the_same_way_in_any_order() {
+        let node_sk = one_key();
+        let node = pubkey(&node_sk);
+        let (one, two) = (Keys::generate(), Keys::generate());
+        let first = signed(Action::Bind, &one, &node_sk, 200);
+        // Another Nostr key, and the same key on another network.
+        let other_key = signed(Action::Bind, &two, &node_sk, 200);
+        let mut other_network = first.clone();
+        other_network.statement.network = Network::Bitcoin;
+
+        for other in [&other_key, &other_network] {
+            let one_way = latest_for_node(&node, [&first, other], NOW);
+            assert!(one_way.is_some());
+            assert_eq!(one_way, latest_for_node(&node, [other, &first], NOW));
+        }
+
+        // A revocation dated that second still ends every one of them.
+        let revoke = signed(Action::Revoke, &one, &node_sk, 200);
+        let latest = latest_for_node(&node, [&other_network, &revoke, &other_key, &first], NOW);
+        assert_eq!(latest, Some(&revoke));
     }
 
     #[test]
