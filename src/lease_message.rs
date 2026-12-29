@@ -160,8 +160,10 @@ pub(crate) fn valid_invoice_shape(s: &str) -> bool {
 /// dated further ahead than the allowed clock skew.
 ///
 /// This proves the node once vouched for the key. It cannot prove the node has not revoked the
-/// binding since: a receiver that can reach relays must still look for a newer statement
-/// ([`crate::node_binding::is_bound`]).
+/// binding since. That is looked up on the relays ([`crate::node_binding::is_bound`]): by the
+/// instance when an offer or a take comes in, and by the buyer before it takes an order and before
+/// each payment. The seller does not ask about the buyer's node: it is paid for the channel it
+/// opens, whoever the buyer is.
 pub fn check_binding(
     binding_json: &str,
     node: &PublicKey,

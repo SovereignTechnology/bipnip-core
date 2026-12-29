@@ -409,8 +409,12 @@ impl Outcome {
 
     /// The role of the node `event`'s author is bound to, by the binding in the event's content:
     /// a binding of the author's key to one of the outcome's two nodes, on its network, not dated
-    /// in the future at `now`. Refused when the content binds the author to neither.
+    /// in the future at `now`. Refused when the content binds the author to neither, and for
+    /// `slashed`, which only an instance states: the bond was with it.
     pub fn author_node(&self, event: &Event, now: u64) -> Result<Role, OutcomeError> {
+        if self.result == OutcomeResult::Slashed {
+            return refuse("only an instance states that a bond was taken");
+        }
         let author = event.pubkey.to_hex();
         for (node, role) in self.nodes.iter().zip(Role::of(self.deal)) {
             if check_binding(&event.content, node, self.network, &author, now).is_ok() {
@@ -518,6 +522,24 @@ mod tests {
         assert!(outcome.author_node(&elsewhere, NOW).is_err());
         let empty = signed(&outcome, &stranger, "");
         assert!(outcome.author_node(&empty, NOW).is_err());
+    }
+
+    #[test]
+    fn a_party_does_not_state_that_a_bond_was_taken() {
+        let seller = Keys::generate();
+        let slashed = Outcome {
+            result: OutcomeResult::Slashed,
+            closer: None,
+            ..closed_early()
+        };
+        // Its event is a valid one: an instance writes the same, with nothing in its content.
+        let by_seller = signed(&slashed, &seller, &binding(&seller, 1));
+        assert_eq!(Outcome::from_event(&by_seller), Ok(slashed.clone()));
+        assert!(slashed.author_node(&by_seller, NOW).is_err());
+
+        let early = closed_early();
+        let same_author = signed(&early, &seller, &binding(&seller, 1));
+        assert_eq!(early.author_node(&same_author, NOW), Ok(Role::Seller));
     }
 
     #[test]
