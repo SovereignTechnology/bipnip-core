@@ -111,7 +111,10 @@ pub enum Action {
     /// the client can stop prompting the user for an invoice.
     /// Payload: [`Payload::Order`] (amount = counterparty share).
     BondInvoiceAccepted,
-    /// Trade completed successfully.
+    /// Trade completed successfully (Mostro → buyer): the payout to the
+    /// buyer succeeded.
+    /// Payload: [`Payload::PayoutProof`] with the invoice Mostro paid, its
+    /// preimage and the amount, or none when Mostro has no proof to give.
     PurchaseCompleted,
     /// Mostro paid out a slashed bond's counterparty share successfully.
     /// Bond dual of [`Action::PurchaseCompleted`] (Mostro → winner): the
@@ -180,7 +183,8 @@ pub enum Action {
     /// describing that same order.
     AdminOrderInfo,
     /// Notification that a Lightning payment failed.
-    /// Payload: [`Payload::PaymentFailed`].
+    /// Payload: [`Payload::PaymentFailed`], whose optional
+    /// [`PaymentFailedInfo::reason`] says why when the daemon could tell.
     PaymentFailed,
     /// Invoice associated with the order was updated.
     InvoiceUpdated,
@@ -543,13 +547,102 @@ type Amount = i64;
 /// Retry configuration for a failed Lightning payment.
 ///
 /// Sent inside a [`Payload::PaymentFailed`] so the client knows how many
-/// retries to expect and how long to wait between them.
+/// retries to expect and how long to wait between them, and, when the
+/// daemon could tell, why the payment failed.
+///
+/// `#[non_exhaustive]`, so a new optional field does not break code outside
+/// this crate: build it with [`PaymentFailedInfo::new`] and
+/// [`PaymentFailedInfo::with_reason`].
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[non_exhaustive]
 pub struct PaymentFailedInfo {
     /// Maximum number of payment attempts Mostro will perform.
     pub payment_attempts: u32,
     /// Delay in seconds between two retry attempts.
     pub payment_retries_interval: u32,
+    /// Why the payment failed, when the daemon could classify it.
+    ///
+    /// Optional on the wire in both directions: a daemon that predates the
+    /// field sends no `reason` (parsed as `None`), and `None` is not
+    /// serialized, so the payload stays byte-identical for older clients.
+    ///
+    /// Send it only as Mostro nodes do: unsigned (`WrapOptions { signed: false,
+    /// .. }`) and with the same key as identity and trade key, so there is no
+    /// identity proof. A client on mostro-core 0.17.5 or older ignores the
+    /// field, but it checks a trade signature or an identity proof against the
+    /// message it re-serializes without it, and rejects the whole message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PaymentFailedReason>,
+}
+
+impl PaymentFailedInfo {
+    /// Retry configuration with no reason.
+    pub fn new(payment_attempts: u32, payment_retries_interval: u32) -> Self {
+        Self {
+            payment_attempts,
+            payment_retries_interval,
+            reason: None,
+        }
+    }
+
+    /// The same configuration, saying why the payment failed.
+    pub fn with_reason(self, reason: PaymentFailedReason) -> Self {
+        Self {
+            reason: Some(reason),
+            ..self
+        }
+    }
+}
+
+/// Why a payment to the buyer failed, as carried in [`PaymentFailedInfo`].
+///
+/// Serialized in kebab-case (`payee-unreachable`, `no-route`).
+///
+/// Every reason must stay a unit variant, sent as a plain string. A client
+/// maps a string it does not know to [`PaymentFailedReason::Unknown`], but
+/// `#[serde(other)]` catches only strings: a reason with data
+/// (`{"name":{...}}`) would make it reject the whole message.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum PaymentFailedReason {
+    /// The node right before the payee (typically the wallet's LSP) could
+    /// not deliver the payment to it. Most likely the buyer's wallet is
+    /// offline, so the buyer should open the wallet and keep it open until the
+    /// payment arrives. It can also be a lack of inbound liquidity at the last
+    /// hop with the wallet open, so present it as the likely cause, not a
+    /// certain one.
+    PayeeUnreachable,
+    /// No route to the payee was found within the routing fee cap.
+    NoRoute,
+    /// A reason this build of `mostro-core` does not know yet, sent by a
+    /// newer daemon. Clients show the generic failure. Never emitted by a
+    /// daemon on purpose.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Proof of the payout to the buyer.
+///
+/// Sent inside a [`Payload::PayoutProof`] with [`Action::PurchaseCompleted`]
+/// so the buyer knows which invoice Mostro paid and holds the preimage that
+/// proves it. The payment hash is not carried: it is part of the invoice.
+///
+/// Neither serde nor [`MessageKind::verify`] checks the contents: a client
+/// that wants to check the preimage against the invoice does it on its own.
+///
+/// Unknown fields are ignored at deserialization time, so fields can be
+/// added later without breaking the clients of that day.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct PayoutProof {
+    /// The BOLT11 invoice Mostro paid. For a Lightning address, the invoice
+    /// Mostro obtained from it.
+    pub payment_request: String,
+    /// Payment preimage, hex encoded.
+    pub preimage: String,
+    /// Sats paid to the buyer, routing fees excluded. Needed because the
+    /// invoice may carry no amount.
+    pub amount: Amount,
 }
 
 /// Row-mapper used by `mostrod` when fetching metadata for session restore.
@@ -914,6 +1007,9 @@ pub enum Payload {
     /// The real state of an order, carried by [`Action::AdminOrderInfo`]
     /// from Mostro to the admin or solver who asked. See [`OrderInfo`].
     OrderInfo(OrderInfo),
+    /// The invoice Mostro paid to the buyer, with its preimage and amount,
+    /// carried by [`Action::PurchaseCompleted`]. See [`PayoutProof`].
+    PayoutProof(PayoutProof),
     /// bipnip: the payload of a liquidity-lease action. See
     /// [`crate::lease_message`].
     Lease(LeasePayload),
@@ -1063,6 +1159,15 @@ impl MessageKind {
                 // Mostro's push / reply (the aggregate history).
                 matches!(&self.payload, None | Some(Payload::PaymentHistory(_)))
             }
+            Action::PurchaseCompleted => {
+                if self.id.is_none() {
+                    return false;
+                }
+                // Two valid shapes: no payload (Mostro has no proof to
+                // give) and the proof of the payout. Its contents are not
+                // checked here.
+                matches!(&self.payload, None | Some(Payload::PayoutProof(_)))
+            }
             Action::TakeSell
             | Action::TakeBuy
             | Action::FiatSent
@@ -1079,7 +1184,6 @@ impl MessageKind {
             | Action::DisputeInitiatedByYou
             | Action::DisputeInitiatedByPeer
             | Action::WaitingBuyerInvoice
-            | Action::PurchaseCompleted
             | Action::BondPayoutCompleted
             | Action::BondSlashed
             | Action::HoldInvoicePaymentAccepted
@@ -1111,6 +1215,7 @@ impl MessageKind {
                         | Some(Payload::PaymentHistory(_))
                         | Some(Payload::UserInfo(_))
                         | Some(Payload::OrderInfo(_))
+                        | Some(Payload::PayoutProof(_))
                         | Some(Payload::Lease(_))
                         | Some(Payload::Ring(_))
                 )
@@ -1252,7 +1357,7 @@ impl MessageKind {
 mod test {
     use crate::message::{
         Action, BondPayoutRequest, CashuLockProof, CashuProofSignature, Message, MessageKind,
-        Payload, Peer,
+        Payload, PayoutProof, Peer,
     };
     use crate::order::SmallOrder;
     use crate::order_info::{
@@ -1801,10 +1906,7 @@ mod test {
         let uuid = uuid!("308e1272-d5f4-47e6-bd97-3504baea9c23");
 
         // Test PaymentFailedInfo serialization and deserialization
-        let payment_failed_info = crate::message::PaymentFailedInfo {
-            payment_attempts: 3,
-            payment_retries_interval: 60,
-        };
+        let payment_failed_info = crate::message::PaymentFailedInfo::new(3, 60);
 
         let payload = Payload::PaymentFailed(payment_failed_info);
         let message = Message::Order(MessageKind::new(
@@ -1836,6 +1938,128 @@ mod test {
         } else {
             panic!("Expected Order message");
         }
+    }
+
+    #[test]
+    fn test_payment_failed_without_reason_parses_as_none() {
+        // A payload from a mostrod that predates `reason`.
+        let json = r#"{"payment_attempts":3,"payment_retries_interval":60}"#;
+
+        let info: crate::message::PaymentFailedInfo = serde_json::from_str(json).unwrap();
+
+        assert_eq!(info.payment_attempts, 3);
+        assert_eq!(info.payment_retries_interval, 60);
+        assert_eq!(info.reason, None);
+    }
+
+    #[test]
+    fn test_payment_failed_old_message_parses_and_verifies() {
+        // A whole message as an older mostrod sends it.
+        let json = r#"{"order":{"version":1,"id":"308e1272-d5f4-47e6-bd97-3504baea9c23","request_id":1,"trade_index":2,"action":"payment-failed","payload":{"payment_failed":{"payment_attempts":3,"payment_retries_interval":60}}}}"#;
+
+        let message = Message::from_json(json).unwrap();
+
+        assert!(message.verify());
+        match message {
+            Message::Order(kind) => match kind.payload {
+                Some(Payload::PaymentFailed(info)) => assert_eq!(info.reason, None),
+                other => panic!("Expected PaymentFailed payload, got {other:?}"),
+            },
+            other => panic!("Expected Order message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_payment_failed_without_reason_serializes_as_before() {
+        let info = crate::message::PaymentFailedInfo::new(3, 60);
+
+        let json = serde_json::to_string(&info).unwrap();
+
+        assert_eq!(
+            json,
+            r#"{"payment_attempts":3,"payment_retries_interval":60}"#
+        );
+    }
+
+    #[test]
+    fn test_payment_failed_reason_round_trips_kebab_case() {
+        use crate::message::{PaymentFailedInfo, PaymentFailedReason};
+        let cases = [
+            (PaymentFailedReason::PayeeUnreachable, "payee-unreachable"),
+            (PaymentFailedReason::NoRoute, "no-route"),
+        ];
+        for (reason, wire) in cases {
+            let info = PaymentFailedInfo::new(3, 60).with_reason(reason);
+
+            let json = serde_json::to_string(&info).unwrap();
+            let decoded: PaymentFailedInfo = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(
+                json,
+                format!(
+                    r#"{{"payment_attempts":3,"payment_retries_interval":60,"reason":"{wire}"}}"#
+                )
+            );
+            assert_eq!(decoded.reason, Some(reason));
+        }
+    }
+
+    #[test]
+    fn test_payment_failed_unknown_reason_parses_as_unknown() {
+        use crate::message::{PaymentFailedInfo, PaymentFailedReason};
+        // A reason added by a newer mostrod must not break an older client.
+        let json =
+            r#"{"payment_attempts":3,"payment_retries_interval":60,"reason":"wallet-on-fire"}"#;
+
+        let info: PaymentFailedInfo = serde_json::from_str(json).unwrap();
+
+        assert_eq!(info.payment_attempts, 3);
+        assert_eq!(info.reason, Some(PaymentFailedReason::Unknown));
+    }
+
+    #[test]
+    fn test_payment_failed_info_new_has_no_reason() {
+        let info = crate::message::PaymentFailedInfo::new(3, 60);
+
+        assert_eq!(info.payment_attempts, 3);
+        assert_eq!(info.payment_retries_interval, 60);
+        assert_eq!(info.reason, None);
+    }
+
+    #[test]
+    fn test_payment_failed_info_with_reason_sets_it() {
+        use crate::message::{PaymentFailedInfo, PaymentFailedReason};
+
+        let info = PaymentFailedInfo::new(3, 60).with_reason(PaymentFailedReason::NoRoute);
+
+        assert_eq!(info.payment_attempts, 3);
+        assert_eq!(info.reason, Some(PaymentFailedReason::NoRoute));
+    }
+
+    // An intermediary that re-serializes a reason it did not know emits it as
+    // `unknown`, which every client parses back as `Unknown`.
+    #[test]
+    fn test_payment_failed_unknown_reason_serializes_as_unknown() {
+        use crate::message::{PaymentFailedInfo, PaymentFailedReason};
+        let info = PaymentFailedInfo::new(3, 60).with_reason(PaymentFailedReason::Unknown);
+
+        let json = serde_json::to_string(&info).unwrap();
+        let decoded: PaymentFailedInfo = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(
+            json,
+            r#"{"payment_attempts":3,"payment_retries_interval":60,"reason":"unknown"}"#
+        );
+        assert_eq!(decoded.reason, Some(PaymentFailedReason::Unknown));
+    }
+
+    #[test]
+    fn test_payment_failed_null_reason_parses_as_none() {
+        let json = r#"{"payment_attempts":3,"payment_retries_interval":60,"reason":null}"#;
+
+        let info: crate::message::PaymentFailedInfo = serde_json::from_str(json).unwrap();
+
+        assert_eq!(info.reason, None);
     }
 
     #[test]
@@ -2586,6 +2810,276 @@ mod test {
                     "{action:?} must reject Payload::OrderInfo (id: {order_id:?})"
                 );
             }
+        }
+    }
+
+    fn sample_payout_proof() -> PayoutProof {
+        PayoutProof {
+            payment_request: "lnbc1500n1pexample".to_string(),
+            preimage: "ab".repeat(32),
+            amount: 150_000,
+        }
+    }
+
+    #[test]
+    fn test_payout_proof_wire_format() {
+        let payload = Payload::PayoutProof(sample_payout_proof());
+        let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "payout_proof": {
+                    "payment_request": "lnbc1500n1pexample",
+                    "preimage": "ab".repeat(32),
+                    "amount": 150_000,
+                }
+            })
+        );
+
+        match serde_json::from_value::<Payload>(json).unwrap() {
+            Payload::PayoutProof(proof) => assert_eq!(proof, sample_payout_proof()),
+            other => panic!("expected a PayoutProof payload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_payout_proof_ignores_unknown_fields() {
+        // A newer daemon may add fields; a client built with this version
+        // must still read the ones it knows.
+        let json = serde_json::json!({
+            "payout_proof": {
+                "payment_request": "lnbc1500n1pexample",
+                "preimage": "ab".repeat(32),
+                "amount": 150_000,
+                "added_later": "ignored",
+            }
+        });
+        match serde_json::from_value::<Payload>(json).unwrap() {
+            Payload::PayoutProof(proof) => assert_eq!(proof, sample_payout_proof()),
+            other => panic!("expected a PayoutProof payload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_payout_proof_rejected_on_other_actions() {
+        // Payload::PayoutProof belongs to PurchaseCompleted; every other action
+        // refuses it. Listed explicitly (no strum): the exhaustiveness guard
+        // below forces a decision here when an Action variant is added.
+        let _exhaustive: fn(Action) = |a| match a {
+            Action::PurchaseCompleted => {}
+            Action::NewOrder
+            | Action::TakeSell
+            | Action::TakeBuy
+            | Action::PayInvoice
+            | Action::PayBondInvoice
+            | Action::FiatSent
+            | Action::FiatSentOk
+            | Action::Release
+            | Action::Released
+            | Action::Cancel
+            | Action::Canceled
+            | Action::CooperativeCancelInitiatedByYou
+            | Action::CooperativeCancelInitiatedByPeer
+            | Action::DisputeInitiatedByYou
+            | Action::DisputeInitiatedByPeer
+            | Action::CooperativeCancelAccepted
+            | Action::BuyerInvoiceAccepted
+            | Action::BondInvoiceAccepted
+            | Action::AdminOrderInfo
+            | Action::BondPayoutCompleted
+            | Action::BondSlashed
+            | Action::HoldInvoicePaymentAccepted
+            | Action::HoldInvoicePaymentSettled
+            | Action::HoldInvoicePaymentCanceled
+            | Action::WaitingSellerToPay
+            | Action::WaitingBuyerInvoice
+            | Action::AddInvoice
+            | Action::AddBondInvoice
+            | Action::BuyerTookOrder
+            | Action::Rate
+            | Action::RateUser
+            | Action::RateReceived
+            | Action::CantDo
+            | Action::Dispute
+            | Action::AdminCancel
+            | Action::AdminCanceled
+            | Action::AdminSettle
+            | Action::AdminSettled
+            | Action::AdminAddSolver
+            | Action::AdminTakeDispute
+            | Action::AdminTookDispute
+            | Action::PaymentFailed
+            | Action::InvoiceUpdated
+            | Action::SendDm
+            | Action::TradePubkey
+            | Action::RestoreSession
+            | Action::LastTradeIndex
+            | Action::UserInfo
+            | Action::Orders
+            | Action::AddCashuEscrow
+            | Action::CashuEscrowLocked
+            | Action::CashuPmSignature
+            | Action::DeclarePayer
+            | Action::PayerDeclared
+            | Action::PaymentHistory
+            | Action::ExportReputation
+            | Action::ReputationExported
+            | Action::ImportReputation
+            | Action::ReputationImported
+            | Action::LeaseOffer
+            | Action::TakeLease
+            | Action::LeaseInvoice
+            | Action::LeaseChannelOpened
+            | Action::LeasePreimage
+            | Action::LeaseActive
+            | Action::LeaseCompletionInvoice
+            | Action::LeaseBondInvoice
+            | Action::LeaseBondClaim
+            | Action::RingOffer
+            | Action::TakeRingSlot
+            | Action::RingRoster
+            | Action::RingCommit
+            | Action::RingOpen
+            | Action::RingEdgeOpened
+            | Action::RingEdgeVerified
+            | Action::RingClosed
+            | Action::RingBondInvoice
+            | Action::RingBondClaim => {}
+        };
+
+        let id = uuid!("308e1272-d5f4-47e6-bd97-3504baea9c23");
+        for action in [
+            Action::NewOrder,
+            Action::TakeSell,
+            Action::TakeBuy,
+            Action::PayInvoice,
+            Action::PayBondInvoice,
+            Action::FiatSent,
+            Action::FiatSentOk,
+            Action::Release,
+            Action::Released,
+            Action::Cancel,
+            Action::Canceled,
+            Action::CooperativeCancelInitiatedByYou,
+            Action::CooperativeCancelInitiatedByPeer,
+            Action::DisputeInitiatedByYou,
+            Action::DisputeInitiatedByPeer,
+            Action::CooperativeCancelAccepted,
+            Action::BuyerInvoiceAccepted,
+            Action::BondInvoiceAccepted,
+            Action::AdminOrderInfo,
+            Action::BondPayoutCompleted,
+            Action::BondSlashed,
+            Action::HoldInvoicePaymentAccepted,
+            Action::HoldInvoicePaymentSettled,
+            Action::HoldInvoicePaymentCanceled,
+            Action::WaitingSellerToPay,
+            Action::WaitingBuyerInvoice,
+            Action::AddInvoice,
+            Action::AddBondInvoice,
+            Action::BuyerTookOrder,
+            Action::Rate,
+            Action::RateUser,
+            Action::RateReceived,
+            Action::CantDo,
+            Action::Dispute,
+            Action::AdminCancel,
+            Action::AdminCanceled,
+            Action::AdminSettle,
+            Action::AdminSettled,
+            Action::AdminAddSolver,
+            Action::AdminTakeDispute,
+            Action::AdminTookDispute,
+            Action::PaymentFailed,
+            Action::InvoiceUpdated,
+            Action::SendDm,
+            Action::TradePubkey,
+            Action::RestoreSession,
+            Action::LastTradeIndex,
+            Action::UserInfo,
+            Action::Orders,
+            Action::AddCashuEscrow,
+            Action::CashuEscrowLocked,
+            Action::CashuPmSignature,
+            Action::DeclarePayer,
+            Action::PayerDeclared,
+            Action::PaymentHistory,
+            Action::ExportReputation,
+            Action::ReputationExported,
+            Action::ImportReputation,
+            Action::ReputationImported,
+            Action::LeaseOffer,
+            Action::TakeLease,
+            Action::LeaseInvoice,
+            Action::LeaseChannelOpened,
+            Action::LeasePreimage,
+            Action::LeaseActive,
+            Action::LeaseCompletionInvoice,
+            Action::LeaseBondInvoice,
+            Action::LeaseBondClaim,
+            Action::RingOffer,
+            Action::TakeRingSlot,
+            Action::RingRoster,
+            Action::RingCommit,
+            Action::RingOpen,
+            Action::RingEdgeOpened,
+            Action::RingEdgeVerified,
+            Action::RingClosed,
+            Action::RingBondInvoice,
+            Action::RingBondClaim,
+        ] {
+            let payload = Payload::PayoutProof(sample_payout_proof());
+            // With an id, and without one for the actions that carry none.
+            for order_id in [Some(id), None] {
+                let kind = MessageKind::new(
+                    order_id,
+                    Some(1),
+                    None,
+                    action.clone(),
+                    Some(payload.clone()),
+                );
+                assert!(
+                    !kind.verify(),
+                    "{action:?} must reject Payload::PayoutProof (id: {order_id:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_purchase_completed_accepts_payout_proof_or_none() {
+        let id = uuid!("308e1272-d5f4-47e6-bd97-3504baea9c23");
+        let kind =
+            |id, payload| MessageKind::new(id, None, None, Action::PurchaseCompleted, payload);
+        let proof = || Some(Payload::PayoutProof(sample_payout_proof()));
+
+        assert!(
+            kind(Some(id), None).verify(),
+            "purchase-completed without payload must verify"
+        );
+        assert!(
+            kind(Some(id), proof()).verify(),
+            "purchase-completed with a payout proof must verify"
+        );
+        assert!(
+            Message::Order(kind(Some(id), proof())).verify(),
+            "the order wrapper must admit it"
+        );
+
+        // The id is required in both shapes.
+        assert!(!kind(None, None).verify());
+        assert!(!kind(None, proof()).verify());
+
+        // Any other payload is refused.
+        for payload in [
+            Payload::TextMessage("paid".to_string()),
+            Payload::Amount(150_000),
+            Payload::PaymentRequest(None, "lnbc1500n1pexample".to_string(), None),
+        ] {
+            assert!(
+                !kind(Some(id), Some(payload.clone())).verify(),
+                "purchase-completed must reject {payload:?}"
+            );
         }
     }
 
